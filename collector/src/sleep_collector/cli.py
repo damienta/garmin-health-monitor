@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from . import garmin, notify, push, recovery
-from .parse import parse_activity, parse_day, parse_sleep
+from .parse import Night, parse_activity, parse_day, parse_sleep
 from .tokens import load_token_infos, refresh_expiring_within
 
 DEFAULT_TOKENSTORE = os.environ.get("GARMIN_TOKENSTORE", "~/.garminconnect")
@@ -125,8 +125,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     url, token = _ingest_env()
     api = garmin.connect(args.tokenstore)
     # Refresh first, before anything else can fail, so the token file is always the newest.
-    garmin.force_refresh(api, args.tokenstore)
+    # Once a day is enough: the small runs in between only refresh when Garmin needs it.
+    if not args.quiet:
+        garmin.force_refresh(api, args.tokenstore)
     raw = garmin.fetch_range(api, args.days)
+    woke = _just_woke(raw, url, token)  # before the push, which saves the night
     sent = _push_all(raw, args.source, url, token)
     print(f"Fetched {len(raw)} days, pushed {sent} nights")
     # Steps, stress, Body Battery and workouts. Sleep is already saved by now.
@@ -138,23 +141,42 @@ def cmd_run(args: argparse.Namespace) -> int:
         days_sent += len(body["days"])
         acts_sent += len(body["activities"])
     print(f"Pushed {days_sent} days and {acts_sent} activities")
-    note = _write_note(raw, url, token)
-    _notify(raw, stats, url=url, token=token, note=note)
+    if woke is None:
+        print("No Discord message: today's night isn't in yet, or was already sent")
+        return 0
+    note = _write_note(woke.date, url, token)
+    _notify(woke, stats, activities, url, token, note)
     return 0
 
 
-def _write_note(raw: dict[str, dict], url: str, token: str) -> dict | None:
-    """Have the Worker write the AI morning note for the newest night.
+def _just_woke(raw: dict[str, dict], url: str, token: str) -> Night | None:
+    """Today's night, if this is the first run to see it. That is the sign you've woken up.
+
+    The Worker already having the night means an earlier run sent the message.
+    """
+    today = max(raw)
+    night = next((n for n in map(parse_sleep, raw.values()) if n and n.date == today), None)
+    if night is None:
+        return None
+    try:
+        seen = any(v["date"] == today for v in push.get_vitals(url, token))
+    except Exception as e:  # an extra message is better than none
+        print(
+            f"WARNING: could not check for an earlier message: {type(e).__name__}", file=sys.stderr
+        )
+        seen = False
+    return None if seen else night
+
+
+def _write_note(date: str, url: str, token: str) -> dict | None:
+    """Have the Worker write the AI morning note for the night that ended on ``date``.
 
     Optional extra: if Workers AI is down or over its free allowance, the run still passes
     and the website falls back to its rule-based summary.
     """
-    dates = [n.date for n in (parse_sleep(p) for p in raw.values()) if n is not None]
-    if not dates:
-        return None
     try:
-        note = push.write_note(url, token, max(dates))
-        print(f"Wrote the morning note for {max(dates)}")
+        note = push.write_note(url, token, date)
+        print(f"Wrote the morning note for {date}")
         return note
     except Exception as e:
         print(f"WARNING: morning note skipped: {type(e).__name__}", file=sys.stderr)
@@ -162,41 +184,42 @@ def _write_note(raw: dict[str, dict], url: str, token: str) -> dict | None:
 
 
 def _notify(
-    raw: dict[str, dict],
-    stats: dict[str, dict] | None = None,
-    url: str | None = None,
-    token: str | None = None,
-    note: dict | None = None,
+    night: Night,
+    stats: dict[str, dict],
+    activities: list[dict],
+    url: str,
+    token: str,
+    note: dict | None,
 ) -> None:
-    """Post the newest night (and yesterday's activity) to Discord if DISCORD_WEBHOOK_URL is set.
+    """Post last night and yesterday's activity to Discord if DISCORD_WEBHOOK_URL is set.
 
     Runs after the data is saved, and a Discord problem never fails the run.
     """
     webhook = os.environ.get("DISCORD_WEBHOOK_URL")
-    if not webhook or not raw:
+    if not webhook:
         return
-    nights = [n for n in (parse_sleep(p) for p in raw.values()) if n is not None]
-    latest = max(nights, key=lambda n: n.date, default=None)
-    message = notify.night_message(latest, expected=max(raw))
+    message = notify.night_message(night)
     # The recovery light needs your last 30 nights, which only the Worker has.
-    if latest is not None and url and token:
-        try:
-            line = notify.recovery_line(recovery.check(push.get_vitals(url, token), latest.date))
-            if line:
-                message += "\n" + line
-        except Exception as e:
-            print(f"WARNING: recovery light skipped: {type(e).__name__}", file=sys.stderr)
+    try:
+        line = notify.recovery_line(recovery.check(push.get_vitals(url, token), night.date))
+        if line:
+            message += "\n" + line
+    except Exception as e:
+        print(f"WARNING: recovery light skipped: {type(e).__name__}", file=sys.stderr)
     # The AI note, only if it's about the night shown above.
-    if note and latest is not None and note.get("date") == latest.date:
+    if note and note.get("date") == night.date:
         line = notify.note_lines(note)
         if line:
             message += "\n" + line
-    # Yesterday = the last full day before the newest date fetched.
-    yesterday = sorted(d for d in (stats or {}) if d < max(raw))[-1:]
+    # Yesterday = the last full day before this night.
+    yesterday = max((d for d in stats if d < night.date), default=None)
     if yesterday:
-        day = parse_day(stats[yesterday[0]])
+        day = parse_day(stats[yesterday])
         if day is not None:
             message += "\n" + notify.day_line(day)
+        for a in map(parse_activity, activities):
+            if a.date == yesterday:
+                message += "\n" + notify.workout_line(a)
     try:
         notify.post_discord(webhook, message)
     except Exception as e:
@@ -231,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="daily job: refresh, fetch, push (needs INGEST_URL/TOKEN)")
     r.add_argument("--days", type=int, default=3)
     r.add_argument("--source", default=os.environ.get("INGEST_SOURCE", "local"))
+    r.add_argument("--quiet", action="store_true", help="small extra run: no forced token refresh")
     d = sub.add_parser("push-dir", help="push saved raw JSON files to the Worker")
     d.add_argument("dir", nargs="?", default="data/raw")
     d.add_argument("--source", default=os.environ.get("INGEST_SOURCE", "local"))

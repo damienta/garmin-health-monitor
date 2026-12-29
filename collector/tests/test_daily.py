@@ -69,7 +69,9 @@ def test_daily_batches_respect_the_worker_limits():
 
 
 def test_day_line():
-    expected = "👟 Wed 30 Sep: 9,412 steps · stress 31 · Body Battery 22-88"
+    expected = (
+        "👟 Wed 30 Sep: 9,412 steps · 7.3 km · 512 active kcal · stress 31 · Body Battery 22-88"
+    )
     assert notify.day_line(parse_day(STATS)) == expected
     empty = parse_day({"calendarDate": "2026-09-30", "restingHeartRate": 50})
     assert notify.day_line(empty) == "👟 Wed 30 Sep: no activity data"

@@ -1,3 +1,4 @@
+import { env as cf } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { daysFor, dispatchCollect } from "../src/dispatch";
 
@@ -28,6 +29,12 @@ describe("dispatchCollect", () => {
     expect(JSON.parse(calls[0].init.body as string)).toEqual({ ref: "main", inputs: { days: "3" } });
   });
 
+  it("asks for a small quiet run", async () => {
+    const { fn, calls } = fakeFetch(204);
+    await dispatchCollect(env, fn, new Date("2026-10-11T07:00:00Z"), true); // a Sunday
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ ref: "main", inputs: { days: "2", quiet: "true" } });
+  });
+
   it("looks back two weeks on Sundays", () => {
     expect(daysFor(new Date("2026-10-11T09:23:00Z"))).toBe("14");
     expect(daysFor(new Date("2026-10-12T09:23:00Z"))).toBe("3");
@@ -52,6 +59,21 @@ describe("scheduled handler", () => {
     const mod = await import("../src/index");
     expect(typeof mod.default.fetch).toBe("function");
     expect(typeof mod.default.scheduled).toBe("function");
+  });
+
+  it("stops the morning checks once last night is in", async () => {
+    const mod = await import("../src/index");
+    const at = Date.parse("2026-10-10T07:00:00Z");
+    const check = () =>
+      mod.default.scheduled(
+        { cron: "*/30 5-12 * * *", scheduledTime: at, noRetry() {} } as ScheduledController,
+        { DB: cf.DB } as Env, // no GitHub token, so trying to start a run throws
+      );
+    await expect(check()).rejects.toThrow(/not set/);
+    await cf.DB.prepare(
+      `INSERT INTO sleep_nights (date, start_ts, end_ts, tz_offset_min, duration_s, updated_at) VALUES ('2026-10-10', 1, 2, 0, 1, 1)`,
+    ).run();
+    await expect(check()).resolves.toBeUndefined();
   });
 
   it("fails loudly when not configured", async () => {

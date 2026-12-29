@@ -1,11 +1,15 @@
 name: collect
+run-name: ${{ inputs.quiet && 'collect (quiet)' || 'collect' }}
 
 on:
   # The daily run is started on time at 09:23 UTC by a Cloudflare Cron Trigger on the
   # API Worker (worker/src/dispatch.ts), which calls workflow_dispatch below.
   # GitHub's own schedule is only a backup: it runs hours late when GitHub is busy,
   # and the "check" job skips it when today's run already succeeded.
-  # Each run re-fetches 3 days, so a late watch sync is picked up the next morning.
+  # The same Worker also starts small quiet runs: every half hour in the morning until last
+  # night's sleep is in, and when the personal dashboard is opened (at most once an hour).
+  # Discord gets one message a day, from the first run that sees last night's sleep.
+  # Each daily run re-fetches 3 days, so a late watch sync is picked up the next morning.
   schedule:
     - cron: "23 13 * * *"
   workflow_dispatch:
@@ -15,6 +19,10 @@ on:
         default: "3"
       reseed:
         description: "Use the GARMIN_TOKENS secret instead of cached tokens (after a fresh login)"
+        type: boolean
+        default: false
+      quiet:
+        description: "Small extra run (morning check or dashboard opened): a failure pings nobody"
         type: boolean
         default: false
 
@@ -46,7 +54,8 @@ jobs:
         run: |
           if [ "$EVENT" != schedule ]; then echo skip=false >> "$GITHUB_OUTPUT"; exit 0; fi
           done=$(gh run list -R "$GITHUB_REPOSITORY" --workflow collect.yml --status success \
-            --created ">=$(date -u +%F)" --json databaseId --jq length)
+            --created ">=$(date -u +%F)" --json displayTitle \
+            --jq '[.[] | select(.displayTitle != "collect (quiet)")] | length')
           echo "Successful runs today: $done"
           if [ "$done" -gt 0 ]; then echo skip=true >> "$GITHUB_OUTPUT"; else echo skip=false >> "$GITHUB_OUTPUT"; fi
 
@@ -66,7 +75,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: collector/uv.lock
 
-      # Every run refreshes the tokens and saves the newest file here, so it carries over
+      # Every daily run refreshes the tokens (quiet runs only when needed) and saves the newest file here, so it carries over
       # to the next run. In our test Garmin did not rotate the refresh token, but if it
       # ever starts to, this keeps the chain alive. A unique key per run (cache entries
       # can't be overwritten) plus a prefix restore always picks up the latest one.
@@ -89,6 +98,8 @@ jobs:
           printf '%s' "$GARMIN_TOKENS" > "$GITHUB_WORKSPACE/$TOKEN_FILE"
 
       - name: Fetch and push
+        # A broken sign-in would fail every quiet run. The daily run reports it once.
+        continue-on-error: ${{ inputs.quiet == true }}
         env:
           INGEST_URL: ${{ secrets.INGEST_URL }}
           INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
@@ -100,11 +111,12 @@ jobs:
           # Sundays: look back two weeks to catch anything older that was missed.
           # (The Cloudflare trigger does the same by sending days=14 on Sundays.)
           if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%u)" = 7 ]; then DAYS=14; fi
-          uv run sleep-collector --tokenstore "$GITHUB_WORKSPACE/$TOKEN_FILE" run --days "$DAYS"
+          uv run sleep-collector --tokenstore "$GITHUB_WORKSPACE/$TOKEN_FILE" run --days "$DAYS" ${{ inputs.quiet && '--quiet' || '' }}
 
       # Data is already pushed by now. Failing here just emails you (and alerts
       # healthchecks.io) two weeks before the refresh token would run out.
       - name: Check token expiry
+        if: ${{ !inputs.quiet }}
         run: |
           uv run sleep-collector --tokenstore "$GITHUB_WORKSPACE/$TOKEN_FILE" inspect-tokens
           uv run sleep-collector --tokenstore "$GITHUB_WORKSPACE/$TOKEN_FILE" check-tokens --warn-days 14 \
@@ -121,7 +133,7 @@ jobs:
 
       # Dead man's switch: healthchecks.io emails you if no success ping arrives on time.
       - name: Ping healthchecks.io
-        if: ${{ always() }}
+        if: ${{ always() && !inputs.quiet }}
         env:
           HC_URL: ${{ secrets.HEALTHCHECK_URL }}
           STATUS: ${{ job.status }}
@@ -132,7 +144,7 @@ jobs:
 
       # Phone ping when anything above failed, with a link to the log.
       - name: Tell Discord the run failed
-        if: ${{ failure() }}
+        if: ${{ failure() && !inputs.quiet }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

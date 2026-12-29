@@ -20,7 +20,7 @@ Watch → Garmin Connect → collector (GitHub Actions) → API Worker + D1 (Clo
 - It logs in to Garmin Connect with saved tokens. It never uses your password in the cloud.
 - For each recent day it reads that night's sleep plus the day's stats (steps, stress, Body Battery). It sends them to the API.
 - Each run re-reads the last 3 days (14 on Sundays). So a late watch sync is picked up the next morning.
-- Afterwards it posts a short morning message to Discord: last night, the recovery light, and the day's steps, stress and Body Battery.
+- The first run that sees last night's sleep posts the one Discord message of the day: the whole night, the recovery light, the AI note, and yesterday's steps, stress, Body Battery and workouts. Every other run is silent.
 
 ### The daily run (`.github/workflows/collect.yml` and the Cloudflare timer)
 
@@ -31,7 +31,11 @@ Watch → Garmin Connect → collector (GitHub Actions) → API Worker + D1 (Clo
   - It needs the `GITHUB_DISPATCH_TOKEN` secret on the Worker.
 - **Why Cloudflare starts it:** GitHub's own schedule is low priority and often ran hours late (09:23 became about 16:20). Cloudflare's timers fire on time.
 - **The backup:** GitHub's own schedule still runs at 13:23. It skips itself if today's run already worked.
-- If a run fails, Discord gets a ❌ message. If no run arrives at all, healthchecks.io emails you.
+- **Quiet runs:** the same Worker also starts small runs (2 days, about a minute each).
+  - Every half hour from 05:00 to 12:30 UTC, until last night's sleep is in. That is how the Discord message arrives soon after you wake up and your watch syncs.
+  - When the personal dashboard is opened and its numbers are over an hour old. It calls `Collector.refresh()` over a private service binding, so it needs no key of its own.
+  - They don't force a sign-in refresh, and a failure pings nobody. The 09:23 run reports a broken sign-in.
+- If the daily run fails, Discord gets a ❌ message. If no run arrives at all, healthchecks.io emails you.
 
 ### Tests and deploys (`.github/workflows/`)
 
@@ -63,7 +67,7 @@ Watch → Garmin Connect → collector (GitHub Actions) → API Worker + D1 (Clo
 ### Grafana and Discord
 
 - **Grafana Cloud** reads the same API through the Infinity plugin: a Sleep dashboard, a System health dashboard (`GET /api/runs`) and a "no data" alert.
-- **Discord** gets the morning summary with the recovery light (🟢 / 🟠 / 🔴, same rules as the website) and the AI note, plus a ❌ ping if the daily run fails. The collector reads your recent HRV and resting HR from `GET /api/ingest/vitals` to work out your normal.
+- **Discord** gets one message a day, soon after you wake up, with the recovery light (🟢 / 🟠 / 🔴, same rules as the website) and the AI note, plus a ❌ ping if the daily run fails. The collector reads your recent HRV and resting HR from `GET /api/ingest/vitals` to work out your normal.
 
 ## The website
 
@@ -91,7 +95,7 @@ The date at the top is one day. The page shows **that day's stats and the sleep 
   - Amber: HRV more than 15% low **or** resting HR 3+ bpm high.
   - Red: both, or HRV low two nights running. That often shows up before illness or after overdoing it.
   - It's a nudge, not a diagnosis.
-- **Today (AI morning note):** a headline on how ready you are, 2 or 3 things to do today, and one line on why. Workers AI writes it after the 09:23 run from your numbers, following `worker/src/skills/daily-note.md`. Discord gets the same note.
+- **Today (AI morning note):** a headline on how ready you are, 2 or 3 things to do today, and one line on why. Workers AI writes it when last night's sleep first arrives, from your numbers, following `worker/src/skills/daily-note.md`. Discord gets the same note.
 - **Fallback:** if there's no note for that night (the AI was down, or an older night), you see the rule-based verdict and summary instead. They cover time asleep, bedtime drift, deep sleep, wake-ups, HRV, resting HR and the day before.
 
 **Day stats**
