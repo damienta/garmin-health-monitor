@@ -1,3 +1,4 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { Hono } from "hono";
 import { ZodError } from "zod";
 import { bearer } from "./auth";
@@ -321,11 +322,28 @@ app.get("/api/health", read, async (c) => {
 
 app.notFound((c) => c.json({ error: "not found" }, 404));
 
+/** For the personal dashboard's Worker, over a service binding. Can't be reached from the internet. */
+export class Collector extends WorkerEntrypoint<Env> {
+  refresh() {
+    return dispatchCollect(this.env, fetch, new Date(), true);
+  }
+}
+
+/** The main run. Every other cron in wrangler.jsonc is a small check for whether you've woken up. */
+const DAILY_CRON = "23 9 * * *";
+
 export default {
   fetch: app.fetch,
-  // Cloudflare Cron Trigger (see "triggers" in wrangler.jsonc): start the daily collect on time.
+  // Cloudflare Cron Triggers (see "triggers" in wrangler.jsonc): start the collect on time.
   async scheduled(controller, env) {
-    const result = await dispatchCollect(env, fetch, new Date(controller.scheduledTime));
+    const when = new Date(controller.scheduledTime);
+    const quiet = controller.cron !== DAILY_CRON;
+    if (quiet) {
+      const today = when.toISOString().slice(0, 10);
+      // Already awake and told: nothing left to check this morning.
+      if (await env.DB.prepare(`SELECT 1 FROM sleep_nights WHERE date = ?1`).bind(today).first()) return;
+    }
+    const result = await dispatchCollect(env, fetch, when, quiet);
     if (result.ok) console.log("collect workflow dispatched");
     // Throwing marks the cron run as failed in the Cloudflare dashboard.
     else throw new Error(`collect dispatch failed: ${result.reason}`);

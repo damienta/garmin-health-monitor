@@ -1,4 +1,4 @@
-"""Morning message to Discord after the daily run.
+"""The one Discord message a day, sent by the first run that sees last night's sleep.
 
 Discord webhooks take a JSON body with a ``content`` string. The webhook URL is a
 secret (anyone with it can post to the channel), so it only lives in GitHub secrets.
@@ -6,11 +6,11 @@ secret (anyone with it can post to the channel), so it only lives in GitHub secr
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 import requests
 
-from .parse import Day, Night
+from .parse import Activity, Day, Night
 from .recovery import Recovery
 
 
@@ -27,14 +27,18 @@ def _day(iso: str) -> str:
     return f"{d:%a} {d.day} {d:%b}"
 
 
-def night_message(night: Night | None, expected: str) -> str:
-    """Summary of the newest night. ``expected`` is the date we hoped to have (today)."""
-    if night is None:
-        return f"😴 Collected, but Garmin has no sleep for {_day(expected)} yet."
+def _clock(ts: int, tz_offset_min: int) -> str:
+    return f"{datetime.fromtimestamp(ts + tz_offset_min * 60, UTC):%H:%M}"
+
+
+def night_message(night: Night) -> str:
+    """Summary of last night. Missing values are skipped."""
     score = night.score if night.score is not None else "?"
     lines = [
         f"😴 **Last night** ({_day(night.date)})",
-        f"Score **{score}** · {_hm(night.duration_s)} asleep",
+        f"Score **{score}** · {_hm(night.duration_s)} asleep "
+        f"({_clock(night.start_ts, night.tz_offset_min)} to "
+        f"{_clock(night.end_ts, night.tz_offset_min)})",
         f"Deep {_hm(night.deep_s)} · REM {_hm(night.rem_s)} · "
         f"Light {_hm(night.light_s)} · Awake {_hm(night.awake_s)}",
     ]
@@ -45,21 +49,44 @@ def night_message(night: Night | None, expected: str) -> str:
         vitals.append(f"Resting HR {night.resting_hr} bpm")
     if vitals:
         lines.append(" · ".join(vitals))
-    if night.date != expected:
-        lines.append(f"⚠️ Nothing for {_day(expected)} yet (watch not synced?)")
+    extras = []
+    if night.body_battery_change is not None:
+        extras.append(f"Recharge {night.body_battery_change:+d}")
+    if night.respiration_avg is not None:
+        extras.append(f"Breathing {night.respiration_avg:g} a minute")
+    if night.stress_avg is not None:
+        extras.append(f"Sleep stress {night.stress_avg:.0f}")
+    if night.awake_count is not None:
+        extras.append(f"Woke {night.awake_count} time{'' if night.awake_count == 1 else 's'}")
+    if extras:
+        lines.append(" · ".join(extras))
     return "\n".join(lines)
 
 
 def day_line(day: Day) -> str:
-    """'👟 Tue 6 Oct: 9,412 steps · stress 31 · Body Battery 22-88'. Missing values skipped."""
+    """'👟 Tue 6 Oct: 9,412 steps · 7.1 km · stress 31 · ...'. Missing values skipped."""
     parts = []
     if day.steps is not None:
         parts.append(f"{day.steps:,} steps")
+    if day.distance_m is not None:
+        parts.append(f"{day.distance_m / 1000:.1f} km")
+    if day.active_kcal is not None:
+        parts.append(f"{day.active_kcal:,} active kcal")
     if day.stress_avg is not None:
         parts.append(f"stress {day.stress_avg}")
     if day.bb_low is not None and day.bb_high is not None:
         parts.append(f"Body Battery {day.bb_low}-{day.bb_high}")
     return f"👟 {_day(day.date)}: " + (" · ".join(parts) or "no activity data")
+
+
+def workout_line(a: Activity) -> str:
+    """'🏃 Morning Run: 0h32m · 5.2 km · 151 bpm'. Missing values skipped."""
+    parts = [_hm(a.duration_s)] if a.duration_s is not None else []
+    if a.distance_m:
+        parts.append(f"{a.distance_m / 1000:.1f} km")
+    if a.avg_hr is not None:
+        parts.append(f"{a.avg_hr} bpm")
+    return f"🏃 {a.name or a.type or 'Workout'}: " + (" · ".join(parts) or "no details")
 
 
 _LIGHT = {

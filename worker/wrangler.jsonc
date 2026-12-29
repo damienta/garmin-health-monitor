@@ -13,13 +13,14 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Cron Trigger: 09:23 UTC every day, on time (GitHub's own cron runs hours late).
+  // Cron Triggers: 09:23 UTC every day, on time (GitHub's own cron runs hours late), and every
+  // half hour from 05:00 to 12:30 UTC until last night's sleep is in, for the wake-up message.
   // The scheduled() handler in src/index.ts asks GitHub to start collect.yml.
   // Workers AI (free daily allowance) writes the morning note: POST /api/notes/:date.
   "ai": { "binding": "AI", "remote": true },
   // Bundle the AI instructions (src/skills/*.md) as text.
   "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
-  "triggers": { "crons": ["23 9 * * *"] },
+  "triggers": { "crons": ["23 9 * * *", "*/30 5-12 * * *"] },
   "vars": { "GITHUB_REPO": "damienta/garmin-health-monitor" }
   // Secrets (set with `npx wrangler secret put <NAME>`, or .dev.vars locally):
   //   INGEST_TOKEN  collector -> POST /api/ingest

@@ -14,10 +14,12 @@ export type DispatchResult = { ok: true } | { ok: false; reason: string };
 /** Days to re-fetch: 3 normally, 14 on Sundays to catch anything older that was missed. */
 export const daysFor = (when: Date) => (when.getUTCDay() === 0 ? "14" : "3");
 
+/** `quiet` is a small extra run: 2 days, and a failure doesn't ping anyone. */
 export async function dispatchCollect(
   env: DispatchEnv,
   fetchFn: typeof fetch = fetch,
   when: Date = new Date(),
+  quiet = false,
 ): Promise<DispatchResult> {
   const repo = env.GITHUB_REPO;
   const token = env.GITHUB_DISPATCH_TOKEN;
@@ -34,7 +36,7 @@ export async function dispatchCollect(
       "User-Agent": "garmin-health-monitor-worker",
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ ref: "main", inputs: { days: daysFor(when) } }),
+    body: JSON.stringify({ ref: "main", inputs: quiet ? { days: "2", quiet: "true" } : { days: daysFor(when) } }),
   });
   // GitHub answers 204 No Content when the run was queued.
   if (res.status === 204) return { ok: true };

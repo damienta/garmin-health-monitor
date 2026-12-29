@@ -43,7 +43,7 @@ A click-through of the Daily and Trends pages with real data. If it doesn't play
 
 <img src="docs/images/discord.png" alt="Discord morning message: last night's score, stages, HRV and resting heart rate, the recovery light, and the day's steps, stress and Body Battery" width="420">
 
-Last night's score and stages, HRV and resting heart rate, the recovery light, and the day before's steps, stress and Body Battery. It arrives after the 09:23 run, with no app to open.
+Last night's score and stages, HRV and resting heart rate, the recovery light, and the day before's steps, stress and Body Battery. It arrives once, soon after you wake up and your watch syncs, with no app to open.
 
 ## How it works
 
